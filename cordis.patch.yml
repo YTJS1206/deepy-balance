@@ -1,0 +1,3 @@
+- insert:
+    - id: deepy-balance
+      name: '@local/deepy-balance'
