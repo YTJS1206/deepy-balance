@@ -62,7 +62,25 @@ window.__ModuleLoader__.load({
       return wallets.map((wallet) => formatAmount(wallet.balance, symbolOf(wallet.currency))).join(' / ')
     }
 
-    const loadingState = { status: 'loading', wallets: [], bonus: [], signedOut: false }
+    /** 读这个会话当前选的模型（provider / model）。读不到返回 null。 */
+    function readSelection(props) {
+      try {
+        const directory = props.getModelDirectory ? props.getModelDirectory(props.sessionId) : undefined
+        const snap = directory && directory.store ? directory.store.getSnapshot() : undefined
+        const current = snap && snap.current
+        if (!current || typeof current.provider !== 'string') return null
+        const group = (snap.groups || []).find((item) => item.id === current.provider)
+        return {
+          provider: current.provider,
+          providerName: (group && group.name) || current.provider,
+          model: current.model,
+        }
+      } catch {
+        return null
+      }
+    }
+
+    const loadingState = { key: 'deepseek-account', providerName: 'DeepSeek', status: 'loading', wallets: [], bonus: [], signedOut: false }
     // 跨挂载共享的余额缓存：切换会话时直接复用，不重新请求
     const balanceCache = { state: loadingState, at: 0, listeners: new Set() }
 
@@ -91,6 +109,29 @@ window.__ModuleLoader__.load({
       const propsRef = React.useRef(props)
       const lastRefreshRef = React.useRef(0)
       propsRef.current = props
+      const selectionRef = React.useRef(null)
+      const [selection, setSelection] = React.useState(null)
+
+      React.useEffect(() => {
+        const sync = () => {
+          const next = readSelection(propsRef.current)
+          selectionRef.current = next
+          setSelection(next)
+        }
+        sync()
+        let off
+        try {
+          const directory = propsRef.current.getModelDirectory
+            ? propsRef.current.getModelDirectory(propsRef.current.sessionId)
+            : undefined
+          if (directory && directory.store && typeof directory.store.subscribe === 'function') {
+            off = directory.store.subscribe(sync)
+          }
+        } catch {
+          off = undefined
+        }
+        return () => { if (typeof off === 'function') off() }
+      }, [props.sessionId])
 
       React.useEffect(() => {
         const listener = (next) => { setState(next) }
@@ -113,40 +154,69 @@ window.__ModuleLoader__.load({
         busyRef.current = true
         setRefreshing(true)
         let ok = false
+        const sel = selectionRef.current
+        const providerKey = sel ? sel.provider : 'deepseek-account'
+        const providerName = sel ? sel.providerName : 'DeepSeek'
         try {
           const current = propsRef.current
-          const view = current.getAccountView ? current.getAccountView() : undefined
-          if (view && view.status !== 'credential-stored') {
-            publish({ status: 'signedOut', wallets: [], bonus: [], signedOut: true })
+          if (providerKey === 'deepseek-account') {
+            const view = current.getAccountView ? current.getAccountView() : undefined
+            if (view && view.status !== 'credential-stored') {
+              publish({ key: providerKey, providerName, status: 'signedOut', wallets: [], bonus: [], signedOut: true })
+              return
+            }
+            const metadata = current.clientMetadata()
+            // 单次请求最多等 3 秒，超时当作失败，不无限转圈
+            const result = await withTimeout(current.getBalance(metadata), REFRESH_TIMEOUT_MS)
+            if (!result || !result.ok || !result.value || result.value.status !== 'ready') {
+              publish({ key: providerKey, providerName, status: 'failed', wallets: [], bonus: [], signedOut: false })
+              return
+            }
+            ok = true
+            publish({
+              key: providerKey,
+              providerName,
+              status: 'ready',
+              wallets: result.value.value || [],
+              bonus: (result.value.bonusWallets || []).filter((wallet) => Number(wallet.balance) > 0),
+              signedOut: false,
+            })
             return
           }
-          const metadata = current.clientMetadata()
-          // 单次请求最多等 3 秒，超时当作失败，不无限转圈
-          const result = await withTimeout(current.getBalance(metadata), REFRESH_TIMEOUT_MS)
-          if (!result || !result.ok || !result.value || result.value.status !== 'ready') {
-            publish({ status: 'failed', wallets: [], bonus: [], signedOut: false })
+          // 第三方供应商：走本机 18769 的余额代理
+          const result = await withTimeout(current.getProviderBalance(providerKey), REFRESH_TIMEOUT_MS)
+          if (!result || !result.ok || !Number.isFinite(Number(result.balance))) {
+            publish({ key: providerKey, providerName, status: 'failed', wallets: [], bonus: [], signedOut: false })
             return
           }
           ok = true
           publish({
+            key: providerKey,
+            providerName,
             status: 'ready',
-            wallets: result.value.value || [],
-            bonus: (result.value.bonusWallets || []).filter((wallet) => Number(wallet.balance) > 0),
+            wallets: [{ balance: Number(result.balance), currency: result.currency || 'USD' }],
+            bonus: [],
             signedOut: false,
+            planName: result.planName,
           })
         } catch (error) {
-          publish({ status: 'failed', wallets: [], bonus: [], signedOut: false })
+          publish({ key: providerKey, providerName, status: 'failed', wallets: [], bonus: [], signedOut: false })
         } finally {
           busyRef.current = false
           setRefreshing(false)
           // 成功时直接回余额，不弹「已刷新」；只有失败才给提示
           if (manual && !ok) showFlash('fail')
+          // 查的过程中供应商又换了：按最新的再查一次
+          const latest = selectionRef.current ? selectionRef.current.provider : 'deepseek-account'
+          if (latest !== providerKey) setTimeout(() => { void refresh(false) }, 0)
         }
       }, [showFlash])
 
+      const selectionKey = selection ? selection.provider : 'deepseek-account'
       React.useEffect(() => {
-        // 刚读过（比如刚切换过会话）就直接用缓存，不再请求
-        if (Date.now() - balanceCache.at > CACHE_FRESH_MS) void refresh(false)
+        // 刚读过（比如刚切换过会话）就直接用缓存，不再请求；换了供应商要重新读
+        if (balanceCache.state.key !== selectionKey) lastRefreshRef.current = 0
+        if (balanceCache.state.key !== selectionKey || Date.now() - balanceCache.at > CACHE_FRESH_MS) void refresh(false)
         const timer = setInterval(() => { void refresh(false) }, 30000)
         const onFocus = () => { void refresh(false) }
         window.addEventListener('focus', onFocus)
@@ -155,22 +225,23 @@ window.__ModuleLoader__.load({
           window.removeEventListener('focus', onFocus)
           if (flashTimerRef.current) clearTimeout(flashTimerRef.current)
         }
-      }, [refresh])
+      }, [refresh, selectionKey])
 
       const primary = state.status === 'ready' ? walletsText(state.wallets) : ''
       const bonus = state.status === 'ready' && state.bonus.length > 0 ? walletsText(state.bonus) : ''
       let text = primary
       if (state.status === 'loading') text = t('loading')
       else if (state.status === 'signedOut') text = t('signedOut')
-      else if (state.status === 'failed') text = t('failed')
+      else if (state.status === 'failed') text = (state.key && state.key !== 'deepseek-account' && state.providerName ? state.providerName + ' ' : '') + t('failed')
       else if (bonus) text = primary + ' (+' + bonus + ' ' + t('bonus') + ')'
 
       let feedback = null
       if (refreshing) feedback = t('refreshing')
       else if (flash === 'fail') feedback = t('refreshFailed')
 
+      const providerLabel = state.providerName || (state.key && state.key !== 'deepseek-account' ? state.key : 'DeepSeek')
       const title = state.status === 'ready'
-        ? t('title') + '：' + [primary, bonus ? t('bonus') + ' ' + bonus : ''].filter(Boolean).join('，') + '\n' + t('refresh')
+        ? providerLabel + ' ' + t('label') + '：' + [primary, bonus ? t('bonus') + ' ' + bonus : ''].filter(Boolean).join('，') + '\n' + t('refresh')
         : text + '\n' + t('refresh')
 
       const spinStyle = { display: 'inline-block', animation: 'deepy-balance-spin 900ms linear infinite' }
@@ -223,7 +294,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'locale', 'remote', 'remote.account', 'accountUi'],
+      inject: ['slots', 'locale', 'remote', 'remote.account', 'accountUi', 'modelDirectories'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(NS, LOCALES), 'deepy-balance: dictionaries')
         ctx.slots.inject('conversation.input.right', () => ctx.slots.register({
@@ -235,6 +306,8 @@ window.__ModuleLoader__.load({
             getBalance: (metadata) => ctx.remote.account.getBalance(metadata),
             clientMetadata: () => ctx.accountUi.clientMetadata(ctx.locale.getSnapshot().active),
             getAccountView: () => ctx.accountUi.getSnapshot().view,
+            getModelDirectory: (sessionId) => ctx.modelDirectories.directoryFor(sessionId),
+            getProviderBalance: (provider) => fetch('http://127.0.0.1:18769/balance?provider=' + encodeURIComponent(provider), { cache: 'no-store' }).then((response) => response.json()),
           }),
         }, BalanceChip))
       },
