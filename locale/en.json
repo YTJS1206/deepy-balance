@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Balance",
-    "description": "Shows the DeepSeek account balance in the composer toolbar; click to refresh."
+    "description": "Shows the balance for the current model provider in the composer toolbar; follows provider switches, click to refresh."
   }
 }
