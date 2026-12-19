@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "DeepSeek 账户余额：在输入框工具栏右侧显示当前余额，点击刷新。",
+  "description": "余额显示：在输入框工具栏右侧显示当前模型对应账户的余额，切换供应商后跟着变，点击刷新。",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -13,6 +13,7 @@
   "files": [
     "index.js",
     "client.js",
+    "balance-helper.cjs",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
