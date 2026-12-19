@@ -1,6 +1,7 @@
 # Deepy 余额
 
 在输入框工具栏右侧显示当前模型对应账户的余额，切换模型供应商后会跟着变。
+默认跟随模型切换，也可以在插件配置里关掉，固定只显示 DeepSeek 官方账户余额。
 
 ## 功能
 
@@ -8,6 +9,10 @@
 - 跟着当前会话选的模型走：
   - provider 是 DeepSeek 账户（deepseek-account）时，显示 DeepSeek 账户余额（主钱包 + 赠送余额）
   - 第三方 provider 时，去查那家自己的余额接口
+- 配置：「插件」→「余额显示」详情页的配置区里有「跟随模型切换」开关，默认开启
+  - 开启：余额胶囊显示当前会话所选模型供应商的余额，切换供应商后自动更新
+  - 关闭：固定只显示 DeepSeek 官方账户余额，不再查询第三方供应商
+  - 开关保存在当前 profile 的 cordis.patch.yml 的 deepy-balance 行（followModel），改完即时生效，不用重启
 - 刷新：点击胶囊手动刷新；每 30 秒自动刷新一次；窗口重新聚焦时也刷新
 - 登录态：DeepSeek 账户未登录时显示「登录后显示余额」
 - 失败时显示「余额读取失败」（鼠标悬停能看到是哪家、刷新提示）
@@ -33,6 +38,6 @@ Key 取自进程环境变量或 .dsh/.credentials.yaml 的 refs，支持这几�
 
 - client.js —— 界面与逻辑，注册到 conversation.input.right 槽位
 - balance-helper.cjs —— 第三方供应商余额代理，常驻 127.0.0.1:18769
-- index.js —— Host 半边，DSH 启动时拉起 balance-helper.cjs
+- index.js —— Host 半边，声明插件配置 followModel，DSH 启动时拉起 balance-helper.cjs
 - locale/ —— 插件名称与描述
 - icon.svg —— 插件图标
